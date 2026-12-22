@@ -3921,3 +3921,41 @@ async def test_import_plugin_uses_install_import_guard_without_deadlocking_on_in
 
     assert module is sentinel_module
     assert events == ["import-1", "install", "import-2"]
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "error_code"),
+    [
+        (PermissionError, errno.EACCES),
+        (OSError, errno.EIO),
+    ],
+)
+def test_plugin_entry_io_error_registers_failed_plugin(
+    plugin_manager_pm, monkeypatch, error_cls, error_code
+):
+    plugin_dir = Path(plugin_manager_pm.plugin_store_path) / "blocked"
+    plugin_dir.mkdir()
+    entry_path = plugin_dir / "main.py"
+    entry_path.write_text("VALUE = 1\n", encoding="utf-8")
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(entry_path):
+            raise error_cls(error_code, os.strerror(error_code), str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(star_manager_module.os, "stat", fake_stat)
+
+    assert plugin_manager_pm._get_modules(plugin_manager_pm.plugin_store_path) == []
+    assert "blocked" in plugin_manager_pm.failed_plugin_dict
+    assert (
+        os.strerror(error_code)
+        in plugin_manager_pm.failed_plugin_dict["blocked"]["error"]
+    )
+
+
+def test_plugin_missing_entry_is_not_registered_as_failed(plugin_manager_pm):
+    (Path(plugin_manager_pm.plugin_store_path) / "not_a_plugin").mkdir()
+
+    assert plugin_manager_pm._get_modules(plugin_manager_pm.plugin_store_path) == []
+    assert plugin_manager_pm.failed_plugin_dict == {}

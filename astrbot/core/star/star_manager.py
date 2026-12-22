@@ -314,8 +314,7 @@ class PluginManager:
                 break
         return classes
 
-    @staticmethod
-    def _get_modules(path):
+    def _get_modules(self, path, *, reserved=False):
         modules = []
 
         dirs = os.listdir(path)
@@ -324,26 +323,44 @@ class PluginManager:
             # Staged installs and rollback backups are not discoverable plugins.
             if d.startswith((".plugin-install-", ".plugin-upload-", ".plugin-backup-")):
                 continue
-            if os.path.isdir(os.path.join(path, d)):
-                if os.path.exists(os.path.join(path, d, "main.py")):
-                    module_str = "main"
-                elif os.path.exists(os.path.join(path, d, d + ".py")):
-                    module_str = d
-                else:
-                    logger.info(
-                        f"Plugin {d} has neither main.py nor {d}.py; skipping it."
-                    )
+            plugin_dir = os.path.join(path, d)
+            if os.path.isdir(plugin_dir):
+                module_str = None
+                entry_error = None
+                for entry, candidate in (("main.py", "main"), (d + ".py", d)):
+                    try:
+                        os.stat(os.path.join(plugin_dir, entry))
+                        module_str = candidate
+                        break
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        entry_error = exc
+                        break
+                if module_str is None:
+                    if entry_error is None:
+                        logger.info(
+                            f"Plugin {d} has neither main.py nor {d}.py; skipping it."
+                        )
+                    else:
+                        logger.error(
+                            f"Failed to inspect plugin {d} entry: {entry_error!s}",
+                            extra={"plugin_name": d},
+                        )
+                        self._track_failed_install_dir(
+                            dir_name=d,
+                            plugin_path=plugin_dir,
+                            error=entry_error,
+                            reserved=reserved,
+                        )
                     continue
-                if os.path.exists(os.path.join(path, d, "main.py")) or os.path.exists(
-                    os.path.join(path, d, d + ".py"),
-                ):
-                    modules.append(
-                        {
-                            "pname": d,
-                            "module": module_str,
-                            "module_path": os.path.join(path, d, module_str),
-                        },
-                    )
+                modules.append(
+                    {
+                        "pname": d,
+                        "module": module_str,
+                        "module_path": os.path.join(plugin_dir, module_str),
+                    },
+                )
         return modules
 
     def _get_plugin_modules(self) -> list[dict]:
@@ -351,7 +368,7 @@ class PluginManager:
         if os.path.exists(self.plugin_store_path):
             plugins.extend(self._get_modules(self.plugin_store_path))
         if os.path.exists(self.reserved_plugin_path):
-            _p = self._get_modules(self.reserved_plugin_path)
+            _p = self._get_modules(self.reserved_plugin_path, reserved=True)
             for p in _p:
                 p["reserved"] = True
             plugins.extend(_p)
@@ -2117,6 +2134,7 @@ class PluginManager:
         dir_name: str,
         plugin_path: str,
         error: Exception,
+        reserved: bool = False,
     ) -> None:
         if (
             not dir_name
@@ -2133,7 +2151,7 @@ class PluginManager:
         self.failed_plugin_dict[dir_name] = self._build_failed_plugin_record(
             root_dir_name=dir_name,
             plugin_dir_path=plugin_path,
-            reserved=False,
+            reserved=reserved,
             error=error,
             error_trace=traceback.format_exc(),
         )
