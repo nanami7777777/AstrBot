@@ -1232,7 +1232,7 @@ async def test_guild_channel_keeps_the_bot_mention():
             "channel_id": "channel-1",
             "content": "<@bot-123> channel text",
             "author": {"id": "user-1", "username": "User"},
-            "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+            "mentions": [{"id": "bot-123", "username": "AstrBot", "bot": True}],
         },
     )
     abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
@@ -1265,7 +1265,7 @@ async def test_guild_channel_bot_mention_without_inline_tag_still_wakes():
             "channel_id": "channel-1",
             "content": "channel text",
             "author": {"id": "user-1", "username": "User"},
-            "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+            "mentions": [{"id": "bot-123", "username": "AstrBot", "bot": True}],
         },
     )
     abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
@@ -1277,6 +1277,33 @@ async def test_guild_channel_bot_mention_without_inline_tag_still_wakes():
     ]
     assert abm.self_id == "bot-123"
     assert abm.message_str == "channel text"
+
+
+@pytest.mark.asyncio
+async def test_guild_channel_uses_bot_flag_when_bot_mention_is_not_first():
+    message = botpy.message.Message(
+        None,
+        "event-channel",
+        {
+            "id": "channel-message-3",
+            "channel_id": "channel-1",
+            "content": "<@other-user> channel text",
+            "author": {"id": "user-1", "username": "User"},
+            "mentions": [
+                {"id": "other-user", "username": "Other", "bot": False},
+                {"id": "bot-123", "username": "AstrBot", "bot": True},
+            ],
+        },
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+    assert abm.self_id == "bot-123"
+    assert abm.message == [
+        At(qq="bot-123", name="AstrBot"),
+        At(qq="other-user", name="Other"),
+        Plain(" channel text"),
+    ]
 
 
 @pytest.mark.asyncio
