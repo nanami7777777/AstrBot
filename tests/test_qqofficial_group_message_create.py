@@ -1223,7 +1223,7 @@ async def test_group_message_without_tag_keeps_plain_text(platform):
 
 
 @pytest.mark.asyncio
-async def test_guild_channel_does_not_generate_placeholder_mention():
+async def test_guild_channel_keeps_the_bot_mention():
     message = botpy.message.Message(
         None,
         "event-channel",
@@ -1238,7 +1238,10 @@ async def test_guild_channel_does_not_generate_placeholder_mention():
     abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
         message, MessageType.GROUP_MESSAGE
     )
-    assert abm.message == [Plain("channel text")]
+    assert abm.message == [
+        At(qq="bot-123", name="AstrBot"),
+        Plain(" channel text"),
+    ]
     event = QQOfficialMessageEvent(
         abm.message_str,
         abm,
@@ -1246,7 +1249,34 @@ async def test_guild_channel_does_not_generate_placeholder_mention():
         "channel-1",
         None,
     )
-    assert follow_up_text(event) == ("channel text", None)
+    assert follow_up_text(event) == (
+        "@AstrBot channel text",
+        "<system_reminder>@AstrBot refers to you (Your ID: bot-123).</system_reminder>",
+    )
+
+
+@pytest.mark.asyncio
+async def test_guild_channel_bot_mention_without_inline_tag_still_wakes():
+    message = botpy.message.Message(
+        None,
+        "event-channel",
+        {
+            "id": "channel-message-2",
+            "channel_id": "channel-1",
+            "content": "channel text",
+            "author": {"id": "user-1", "username": "User"},
+            "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+        },
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+    assert abm.message == [
+        At(qq="bot-123", name="AstrBot"),
+        Plain("channel text"),
+    ]
+    assert abm.self_id == "bot-123"
+    assert abm.message_str == "channel text"
 
 
 @pytest.mark.asyncio

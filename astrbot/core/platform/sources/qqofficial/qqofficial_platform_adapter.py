@@ -1152,8 +1152,15 @@ class QQOfficialPlatformAdapter(Platform):
             message,
             botpy.message.DirectMessage,
         ):
+            mention_names: dict[str, str] = {}
             if isinstance(message, botpy.message.Message):
-                abm.self_id = str(message.mentions[0].id)
+                mentions = getattr(message, "mentions", None) or []
+                abm.self_id = str(mentions[0].id)
+                mention_names = {
+                    str(mention.id): str(getattr(mention, "username", "") or "")
+                    for mention in mentions
+                    if getattr(mention, "id", None) is not None
+                }
             else:
                 abm.self_id = ""
 
@@ -1175,7 +1182,22 @@ class QQOfficialPlatformAdapter(Platform):
             )
             if isinstance(message, botpy.message.DirectMessage):
                 msg.append(At(qq="qq_official"))
-            msg.append(Plain(plain_content))
+                msg.append(Plain(plain_content))
+            elif isinstance(message, botpy.message.Message):
+                components = QQOfficialPlatformAdapter._parse_ordered_mentions(
+                    message.content, mention_names
+                )
+                if not any(
+                    isinstance(component, At) and component.qq == abm.self_id
+                    for component in components
+                ):
+                    msg.append(
+                        At(
+                            qq=abm.self_id,
+                            name=mention_names.get(abm.self_id, ""),
+                        )
+                    )
+                msg.extend(components)
 
             if isinstance(message, botpy.message.Message):
                 raw_data = getattr(message, "raw_data", {})
