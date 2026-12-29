@@ -1,10 +1,12 @@
 import asyncio
 import base64
 import copy
+import html
 import json
 import logging
 import os
 import random
+import re
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
@@ -105,6 +107,43 @@ _QQOFFICIAL_SEND_API_ERRORS = (
     botpy.errors.SequenceNumberError,
     botpy.errors.ServerError,
 )
+
+
+def _markdown_to_plain_text(text: str) -> str:
+    """Remove Markdown markup from text that a plain-text QQ channel cannot render."""
+    if not text:
+        return text
+
+    code_spans: list[str] = []
+
+    def stash(match: re.Match[str]) -> str:
+        code_spans.append(match.group(1))
+        return f"\x00{len(code_spans) - 1}\x00"
+
+    text = re.sub(r"```[^\n]*\n?(.*?)```", stash, text, flags=re.DOTALL)
+    text = re.sub(r"~~~[^\n]*\n?(.*?)~~~", stash, text, flags=re.DOTALL)
+    text = re.sub(r"`([^`\n]+)`", stash, text)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+", "", text)
+    text = re.sub(r"(?m)^[ \t]{0,3}(?:>[ \t]?)+", "", text)
+    text = re.sub(r"(?m)^[ \t]{0,3}(?:[-*_][ \t]*){3,}$", "", text)
+    text = re.sub(
+        r"(?m)^[ \t]{0,3}(?:[-+*]|\d+[.)])[ \t]+",
+        "",
+        text,
+    )
+    text = re.sub(
+        r"\*\*(.+?)\*\*|__(.+?)__",
+        lambda m: m.group(1) or m.group(2),
+        text,
+    )
+    text = re.sub(r"~~(.+?)~~", r"\1", text)
+    text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", text)
+    text = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"\1", text)
+    for index, span in enumerate(code_spans):
+        text = text.replace(f"\x00{index}\x00", span)
+    return html.unescape(text)
 
 
 class _UserInfoRoute(Route):
@@ -489,6 +528,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             )
 
         (
+            markdown_text,
             plain_text,
             image_base64,
             image_path,
@@ -508,7 +548,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             keyboard = await asyncio.to_thread(
                 QQOfficialMessageEvent._parse_keyboard, message_to_send
             )
-        if keyboard and not plain_text:
+        if keyboard and not markdown_text:
             plain_text = next(
                 (
                     row.fallback_text
@@ -522,6 +562,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 if isinstance(row, ActionRow)
                 for button in row.buttons
             )
+            markdown_text = plain_text
 
         # C2C 流式仅用于文本分片，富媒体时降级为普通发送，避免平台侧流式校验报错。
         if stream and (
@@ -531,7 +572,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             stream = None
 
         if (
-            not plain_text
+            not markdown_text
             and not image_base64
             and not image_path
             and not record_file_path
@@ -547,10 +588,12 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         if (
             stream
             and stream.get("state") == 10
-            and plain_text
-            and not plain_text.endswith("\n")
+            and markdown_text
+            and not markdown_text.endswith("\n")
         ):
-            plain_text = plain_text + "\n"
+            markdown_text = markdown_text + "\n"
+            if plain_text and not plain_text.endswith("\n"):
+                plain_text = plain_text + "\n"
 
         # 根据消息链的 use_markdown_ 标记决定发送模式
         use_md = getattr(message_to_send, "use_markdown_", None)
@@ -561,7 +604,9 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             }
         else:
             payload = {
-                "markdown": MarkdownPayload(content=plain_text) if plain_text else None,
+                "markdown": MarkdownPayload(content=markdown_text)
+                if markdown_text
+                else None,
                 "msg_type": 2,
             }
         if isinstance(source, Interaction):
@@ -1191,6 +1236,14 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         message: MessageChain,
         allow_at_everyone: bool = False,
     ):
+        """Serialize a message chain for QQ Official.
+
+        The first two values are the Markdown payload text and the plain-text
+        content used when Markdown is disabled or rejected by the platform.
+        """
+        # Markdown keeps QQ's At tags; content mode needs readable mentions
+        # and no Markdown markup the platform cannot render.
+        markdown_text = ""
         plain_text = ""
         image_base64 = None  # only one img supported
         image_file_path = None
@@ -1200,14 +1253,18 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         file_name = None
         for i in message.chain:
             if isinstance(i, Plain):
-                plain_text += i.text
+                markdown_text += i.text
+                plain_text += _markdown_to_plain_text(i.text)
             elif isinstance(i, At):
                 mention_id = str(i.qq) if i.qq else ""
                 if mention_id == "all":
                     if allow_at_everyone:
-                        plain_text += "<qqbot-at-everyone />"
+                        markdown_text += "<qqbot-at-everyone />"
+                        plain_text += "@所有人"
                 elif mention_id:
-                    plain_text += f'<qqbot-at-user id="{mention_id}" />'
+                    markdown_text += f'<qqbot-at-user id="{mention_id}" />'
+                    name = str(i.name or "").strip()
+                    plain_text += f"@{name}" if name else f"<@{mention_id}>"
             elif isinstance(i, Image) and not image_base64:
                 if not i.file:
                     raise ValueError("Unsupported image file format")
@@ -1257,6 +1314,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             else:
                 logger.debug(f"qq_official 忽略 {i.type}")
         return (
+            markdown_text,
             plain_text,
             image_base64,
             image_file_path,

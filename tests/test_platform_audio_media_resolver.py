@@ -131,7 +131,7 @@ async def test_qqofficial_send_record_resolves_to_tencent_silk(monkeypatch):
         MessageChain([Record(file="voice.amr", url="https://example.test/voice.amr")])
     )
 
-    assert parsed[3] == WAV_PATH
+    assert parsed[4] == WAV_PATH
     assert FakeMediaResolver.calls == [
         (
             "https://example.test/voice.amr",

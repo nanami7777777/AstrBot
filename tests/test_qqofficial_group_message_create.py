@@ -264,6 +264,32 @@ async def test_parse_to_qqofficial_ignores_at_everyone_by_default():
     assert parsed[0] == "hello"
 
 
+@pytest.mark.asyncio
+async def test_parse_to_qqofficial_plain_text_sanitizes_markdown_and_mentions():
+    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
+        MessageChain(
+            chain=[
+                At(qq="bot-1", name="AstrBot"),
+                Plain(
+                    "\n## Title\n**bold** ~~old~~ and `code`\n"
+                    "- item\n> quote\n[link](https://example.com)\n"
+                ),
+                At(qq="all"),
+            ]
+        ),
+        allow_at_everyone=True,
+    )
+
+    assert parsed[0] == (
+        '<qqbot-at-user id="bot-1" />\n## Title\n'
+        "**bold** ~~old~~ and `code`\n- item\n> quote\n"
+        "[link](https://example.com)\n<qqbot-at-everyone />"
+    )
+    assert parsed[1] == (
+        "@AstrBot\nTitle\nbold old and code\nitem\nquote\nlink\n@所有人"
+    )
+
+
 @pytest.mark.parametrize("qq", [None, ""])
 @pytest.mark.asyncio
 async def test_parse_to_qqofficial_ignores_empty_at_component(qq: str | None):
@@ -346,7 +372,7 @@ async def test_reply_at_everyone_respects_destination(scene: str):
         kwargs = api.post_dms.await_args.kwargs
     else:
         kwargs = api.post_message.await_args.kwargs
-    expected = "hello<qqbot-at-everyone />" if scene == "guild" else "hello"
+    expected = "hello@所有人" if scene == "guild" else "hello"
     assert kwargs["content"] == expected
 
 
@@ -773,7 +799,7 @@ async def test_ws_group_send_by_session_with_cached_msg_id_still_omits_msg_id():
 
 
 @pytest.mark.asyncio
-async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
+async def test_ws_group_send_by_session_with_at_uses_plain_mentions():
     adapter = QQOfficialPlatformAdapter(
         {
             "id": "qq-official-test",
@@ -801,10 +827,7 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
     )
 
     kwargs = adapter.client.api.post_group_message.await_args.kwargs
-    assert (
-        kwargs["content"]
-        == '<qqbot-at-user id="member-1" /> hello<qqbot-at-everyone />'
-    )
+    assert kwargs["content"] == "<@member-1> hello@所有人"
     assert "markdown" not in kwargs
 
 
@@ -1051,7 +1074,7 @@ async def test_ws_group_send_by_session_with_media_uses_msg_type_7(monkeypatch):
     adapter._session_scene["group-1"] = "group"
 
     async def fake_parse(message_chain, **_kwargs):
-        return ("caption", "fake-base64", None, None, None, None, None)
+        return ("caption", "caption", "fake-base64", None, None, None, None, None)
 
     async def fake_upload_image(self_, image_base64, file_type, **kwargs):
         return {"file_uuid": "u-1", "file_info": "i-1", "ttl": 0}
@@ -1157,7 +1180,7 @@ def test_split_message_chain_by_media_preserves_use_markdown():
 
 
 @pytest.mark.asyncio
-async def test_group_send_by_session_falls_back_to_content_when_markdown_rejected():
+async def test_group_send_by_session_falls_back_to_plain_content_when_markdown_rejected():
     # When QQ rejects a markdown payload, the proactive send must retry in content
     # mode instead of propagating the exception. Regression test for the sourcery
     # review of the proactive markdown payload.
@@ -1186,16 +1209,23 @@ async def test_group_send_by_session_falls_back_to_content_when_markdown_rejecte
 
     await adapter.send_by_session(
         MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
-        MessageChain(chain=[Plain("**bold** text")]),
+        MessageChain(
+            chain=[
+                At(qq="bot-1", name="AstrBot"),
+                Plain(" **bold** text"),
+            ]
+        ),
     )
 
     assert posting.await_count == 2
     first = posting.await_args_list[0].kwargs
     second = posting.await_args_list[1].kwargs
-    assert first["markdown"]["content"] == "**bold** text"
+    assert first["markdown"]["content"] == (
+        '<qqbot-at-user id="bot-1" /> **bold** text'
+    )
     assert first["msg_type"] == 2
     assert "markdown" not in second
-    assert second["content"] == "**bold** text"
+    assert second["content"] == "@AstrBot bold text"
     assert second["msg_type"] == 0
 
 

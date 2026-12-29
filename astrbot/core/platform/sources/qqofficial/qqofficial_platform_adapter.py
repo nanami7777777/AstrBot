@@ -444,6 +444,7 @@ class QQOfficialPlatformAdapter(Platform):
         msg_id: str | None,
     ) -> None:
         (
+            markdown_text,
             plain_text,
             image_base64,
             image_path,
@@ -460,7 +461,7 @@ class QQOfficialPlatformAdapter(Platform):
             keyboard = await asyncio.to_thread(
                 QQOfficialMessageEvent._parse_keyboard, message_chain
             )
-        if keyboard and not plain_text:
+        if keyboard and not markdown_text:
             plain_text = next(
                 (
                     row.fallback_text
@@ -474,8 +475,9 @@ class QQOfficialPlatformAdapter(Platform):
                 if isinstance(row, ActionRow)
                 for button in row.buttons
             )
+            markdown_text = plain_text
         if (
-            not plain_text
+            not markdown_text
             and not image_path
             and not image_base64
             and not record_file_path
@@ -508,7 +510,9 @@ class QQOfficialPlatformAdapter(Platform):
             payload: dict[str, Any] = {"content": plain_text}
         else:
             payload = {
-                "markdown": MarkdownPayload(content=plain_text) if plain_text else None,
+                "markdown": MarkdownPayload(content=markdown_text)
+                if markdown_text
+                else None,
                 "msg_type": 2,
             }
         if keyboard:
